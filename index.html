@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Real-Time SLAM Visualization</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #121924;
+    --panel-2: #0e141d;
+    --ink: #e6edf3;
+    --muted: #8b98a9;
+    --accent: #39d3bb;
+    --accent-2: #4c8dff;
+    --danger: #ff5c72;
+    --grid: #1b2634;
+    --border: #223044;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--bg); color: var(--ink);
+    font-family: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+  }
+  #app { display: grid; grid-template-columns: 1fr 320px; height: 100vh; }
+  .stage { position: relative; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .side {
+    background: var(--panel); border-left: 1px solid var(--border);
+    padding: 18px 16px; overflow-y: auto;
+  }
+  h1 { font-size: 15px; letter-spacing: 0.5px; margin: 0 0 2px; }
+  .sub { color: var(--muted); font-size: 11px; margin-bottom: 18px; line-height: 1.5; }
+  .group { margin-bottom: 20px; }
+  .group h2 {
+    font-size: 10px; text-transform: uppercase; letter-spacing: 1px;
+    color: var(--accent); margin: 0 0 10px; font-weight: 600;
+  }
+  .row { display: flex; justify-content: space-between; align-items: center; margin: 8px 0; font-size: 12px; }
+  .row label { color: var(--muted); }
+  input[type=range] { width: 130px; accent-color: var(--accent); }
+  .val { color: var(--ink); min-width: 42px; text-align: right; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  button {
+    background: var(--panel-2); color: var(--ink); border: 1px solid var(--border);
+    padding: 8px 12px; border-radius: 6px; font: inherit; font-size: 12px; cursor: pointer;
+    transition: all 0.12s;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: var(--accent); color: #04110d; border-color: var(--accent); font-weight: 600; }
+  button.primary:hover { filter: brightness(1.1); color: #04110d; }
+  .stat { display: flex; justify-content: space-between; font-size: 12px; padding: 5px 0; border-bottom: 1px solid var(--panel-2); }
+  .stat span:last-child { color: var(--accent); }
+  .legend { font-size: 11px; color: var(--muted); line-height: 1.9; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+  .hint { position: absolute; bottom: 12px; left: 14px; font-size: 11px; color: var(--muted); background: rgba(11,15,20,0.7); padding: 6px 10px; border-radius: 6px; }
+  .mini { margin-top: 6px; border: 1px solid var(--border); border-radius: 6px; width: 100%; height: 120px; background: var(--panel-2); }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="stage">
+    <canvas id="world"></canvas>
+    <div class="hint">WASD / Arrow keys to drive · click "Auto" to let it explore</div>
+  </div>
+  <div class="side">
+    <h1>REAL-TIME SLAM</h1>
+    <div class="sub">2D occupancy-grid SLAM. A simulated <b>LiDAR</b> (360° range scanner) and a forward <b>camera</b> cone feed a mapping + localization loop. Odometry drifts; scan-matching pulls the pose estimate back.</div>
+
+    <div class="group">
+      <h2>Controls</h2>
+      <div class="btns">
+        <button id="autoBtn" class="primary">Auto-explore</button>
+        <button id="resetBtn">Reset map</button>
+        <button id="pauseBtn">Pause</button>
+      </div>
+    </div>
+
+    <div class="group">
+      <h2>Sensor / Noise</h2>
+      <div class="row"><label>LiDAR beams</label><input id="beams" type="range" min="60" max="720" step="30" value="360"><span class="val" id="beamsV">360</span></div>
+      <div class="row"><label>Range (px)</label><input id="range" type="range" min="120" max="600" step="20" value="360"><span class="val" id="rangeV">360</span></div>
+      <div class="row"><label>Range noise</label><input id="rnoise" type="range" min="0" max="12" step="0.5" value="3"><span class="val" id="rnoiseV">3.0</span></div>
+      <div class="row"><label>Odom drift</label><input id="drift" type="range" min="0" max="0.06" step="0.002" value="0.02"><span class="val" id="driftV">0.020</span></div>
+      <div class="row"><label>Scan-match</label><input id="correct" type="range" min="0" max="1" step="0.05" value="0.6"><span class="val" id="correctV">0.60</span></div>
+    </div>
+
+    <div class="group">
+      <h2>Camera feed</h2>
+      <canvas id="cam" class="mini"></canvas>
+    </div>
+
+    <div class="group">
+      <h2>Telemetry</h2>
+      <div class="stat"><span>Pose (est)</span><span id="pose">—</span></div>
+      <div class="stat"><span>Localization err</span><span id="err">—</span></div>
+      <div class="stat"><span>Cells mapped</span><span id="cells">—</span></div>
+      <div class="stat"><span>Explored</span><span id="explored">—</span></div>
+      <div class="stat"><span>FPS</span><span id="fps">—</span></div>
+    </div>
+
+    <div class="group">
+      <h2>Legend</h2>
+      <div class="legend">
+        <div><span class="swatch" style="background:#e6edf3"></span>Free space (mapped)</div>
+        <div><span class="swatch" style="background:#4c8dff"></span>Occupied wall (mapped)</div>
+        <div><span class="swatch" style="background:#39d3bb"></span>Estimated pose + LiDAR</div>
+        <div><span class="swatch" style="background:#ff5c72"></span>Ground-truth pose</div>
+        <div><span class="swatch" style="background:#8b98a9"></span>Estimated trajectory</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   Real-Time SLAM Visualization
+   - Ground-truth world of line-segment walls
+   - Robot with true pose; noisy odometry produces an estimate
+   - Simulated 2D LiDAR ray-casts against walls (+ range noise)
+   - Occupancy grid updated in log-odds along each beam
+   - Lightweight scan-matching corrects estimated pose toward
+     the pose that best explains the current scan vs. the map
+   ============================================================ */
+
+// ---------- World (ground-truth walls) ----------
+const WORLD_W = 1200, WORLD_H = 800;
+function makeWalls() {
+  const w = [];
+  const seg = (x1,y1,x2,y2) => w.push({x1,y1,x2,y2});
+  // outer boundary
+  seg(40,40, WORLD_W-40,40); seg(WORLD_W-40,40, WORLD_W-40,WORLD_H-40);
+  seg(WORLD_W-40,WORLD_H-40, 40,WORLD_H-40); seg(40,WORLD_H-40, 40,40);
+  // interior structure -> rooms & corridors
+  seg(340,40, 340,300); seg(340,420, 340,760);
+  seg(340,420, 620,420); seg(620,420, 620,180); seg(620,180, 900,180);
+  seg(760,420, 760,760); seg(760,560, 1000,560);
+  seg(900,180, 900,340); seg(1000,340, 1160,340);
+  seg(160,540, 340,540);
+  return w;
+}
+let WALLS = makeWalls();
+
+// ---------- State ----------
+const CELL = 8;                              // occupancy grid resolution (px)
+const GW = Math.ceil(WORLD_W / CELL), GH = Math.ceil(WORLD_H / CELL);
+let logodds = new Float32Array(GW * GH);     // occupancy log-odds
+const L_OCC = 0.85, L_FREE = -0.4, L_CLAMP = 6;
+
+const truth = { x: 200, y: 660, th: -Math.PI/2 };   // ground-truth pose
+const est   = { x: 200, y: 660, th: -Math.PI/2 };   // estimated pose
+let traj = [];
+
+let params = {
+  beams: 360, range: 360, rnoise: 3, drift: 0.02, correct: 0.6
+};
+let auto = true, paused = false;
+const keys = {};
+
+// ---------- Canvas ----------
+const cv = document.getElementById('world');
+const ctx = cv.getContext('2d');
+const camCv = document.getElementById('cam');
+const camCtx = camCv.getContext('2d');
+let view = { s: 1, ox: 0, oy: 0 };
+function resize() {
+  cv.width = cv.clientWidth * devicePixelRatio;
+  cv.height = cv.clientHeight * devicePixelRatio;
+  const s = Math.min(cv.width / WORLD_W, cv.height / WORLD_H);
+  view.s = s;
+  view.ox = (cv.width - WORLD_W * s) / 2;
+  view.oy = (cv.height - WORLD_H * s) / 2;
+  camCv.width = camCv.clientWidth * devicePixelRatio;
+  camCv.height = camCv.clientHeight * devicePixelRatio;
+}
+window.addEventListener('resize', resize);
+
+// ---------- Math helpers ----------
+function gauss(sd){ // Box-Muller
+  let u=0,v=0; while(!u)u=Math.random(); while(!v)v=Math.random();
+  return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)*sd;
+}
+// ray vs segment intersection -> distance or Infinity
+function rayHit(px,py,dx,dy,s){
+  const x3=s.x1,y3=s.y1,x4=s.x2,y4=s.y2;
+  const den=(dx*(y3-y4)-dy*(x3-x4));
+  if(Math.abs(den)<1e-9) return Infinity;
+  const t=((px-x3)*(y3-y4)-(py-y3)*(x3-x4))/den;
+  const u=-((px-x3)*dy-(py-y3)*dx)/den;
+  if(t>=0 && u>=0 && u<=1) return t;
+  return Infinity;
+}
+function castRay(px,py,ang,maxR){
+  const dx=Math.cos(ang), dy=Math.sin(ang);
+  let best=maxR;
+  for(const s of WALLS){ const d=rayHit(px,py,dx,dy,s); if(d<best) best=d; }
+  return best;
+}
+
+// ---------- LiDAR scan from ground truth ----------
+function scan(){
+  const N=params.beams, out=new Array(N);
+  for(let i=0;i<N;i++){
+    const a=truth.th + (i/N)*Math.PI*2;
+    let d=castRay(truth.x,truth.y,a,params.range);
+    const hit = d < params.range;
+    if(hit) d += gauss(params.rnoise);
+    out[i]={a:(i/N)*Math.PI*2, d:Math.max(0,d), hit};
+  }
+  return out;
+}
+
+// ---------- Occupancy grid update (in ESTIMATED frame) ----------
+function idx(gx,gy){ return gy*GW+gx; }
+function integrate(sc){
+  const ox=est.x, oy=est.y;
+  for(const b of sc){
+    const a=est.th + b.a;
+    const endX=ox+Math.cos(a)*b.d, endY=oy+Math.sin(a)*b.d;
+    // Bresenham-ish walk in grid cells marking free space
+    const steps=Math.max(1, Math.floor(b.d/CELL));
+    for(let k=0;k<steps;k++){
+      const t=k/steps;
+      const gx=Math.floor((ox+(endX-ox)*t)/CELL);
+      const gy=Math.floor((oy+(endY-oy)*t)/CELL);
+      if(gx>=0&&gy>=0&&gx<GW&&gy<GH){
+        const j=idx(gx,gy); logodds[j]=Math.max(-L_CLAMP, logodds[j]+L_FREE);
+      }
+    }
+    if(b.hit){
+      const gx=Math.floor(endX/CELL), gy=Math.floor(endY/CELL);
+      if(gx>=0&&gy>=0&&gx<GW&&gy<GH){
+        const j=idx(gx,gy); logodds[j]=Math.min(L_CLAMP, logodds[j]+L_OCC);
+      }
+    }
+  }
+}
+
+// ---------- Scan-matching correction ----------
+// Score a candidate (dx,dy,dth) offset: how many hit endpoints land
+// on already-occupied cells. Greedy hill-climb over small perturbations.
+function occAt(x,y){
+  const gx=Math.floor(x/CELL), gy=Math.floor(y/CELL);
+  if(gx<0||gy<0||gx>=GW||gy>=GH) return 0;
+  return logodds[idx(gx,gy)] > 0.5 ? 1 : 0;
+}
+function scoreOffset(sc,dx,dy,dth){
+  let sco=0,n=0;
+  for(const b of sc){ if(!b.hit) continue; n++;
+    const a=est.th+dth+b.a;
+    const ex=est.x+dx+Math.cos(a)*b.d, ey=est.y+dy+Math.sin(a)*b.d;
+    sco+=occAt(ex,ey);
+  }
+  return n? sco/n : 0;
+}
+function scanMatch(sc){
+  const base=scoreOffset(sc,0,0,0);
+  if(base<0.05) return;               // not enough map yet
+  let best={s:base,dx:0,dy:0,dth:0};
+  const T=[-4,0,4], R=[-0.03,0,0.03];
+  for(const dx of T) for(const dy of T) for(const dth of R){
+    if(!dx&&!dy&&!dth) continue;
+    const s=scoreOffset(sc,dx,dy,dth);
+    if(s>best.s) best={s,dx,dy,dth};
+  }
+  const g=params.correct;
+  est.x += best.dx*g; est.y += best.dy*g; est.th += best.dth*g;
+}
+
+// ---------- Motion ----------
+function step(dt){
+  let v=0, w=0;
+  if(auto){
+    // simple wall-following wander using a forward whisker
+    const fwd=castRay(truth.x,truth.y,truth.th,120);
+    const left=castRay(truth.x,truth.y,truth.th-0.6,120);
+    const right=castRay(truth.x,truth.y,truth.th+0.6,120);
+    v=1.7;
+    if(fwd<70){ w = (left>right? -1:1)*2.2; v=0.4; }
+    else { w = (right-left)*0.004; }
+  } else {
+    if(keys['w']||keys['arrowup']) v=1.8;
+    if(keys['s']||keys['arrowdown']) v=-1.2;
+    if(keys['a']||keys['arrowleft']) w=-2.2;
+    if(keys['d']||keys['arrowright']) w=2.2;
+  }
+  const move=v*dt*60/16, turn=w*dt*60/16*0.03;
+  // ground truth with collision guard
+  const nx=truth.x+Math.cos(truth.th)*move, ny=truth.y+Math.sin(truth.th)*move;
+  if(castRay(truth.x,truth.y,Math.atan2(ny-truth.y,nx-truth.x)||truth.th, Math.hypot(nx-truth.x,ny-truth.y)+14)>16 || move<0){
+    truth.x=nx; truth.y=ny;
+  }
+  truth.th+=turn;
+  // estimated pose = truth motion + drift (odometry error)
+  const dn=params.drift;
+  est.x+=Math.cos(est.th)*move*(1+gauss(dn));
+  est.y+=Math.sin(est.th)*move*(1+gauss(dn));
+  est.th+=turn*(1+gauss(dn*4)) + gauss(dn*0.01);
+}
+
+// ---------- Render ----------
+function W2S(x,y){ return [view.ox+x*view.s, view.oy+y*view.s]; }
+function drawGrid(){
+  const img=ctx.getImageData(0,0,cv.width,cv.height);
+  // we won't manipulate pixels directly for perf; draw cells as rects instead
+}
+let lastSc=[];
+function render(){
+  ctx.fillStyle='#0b0f14'; ctx.fillRect(0,0,cv.width,cv.height);
+  // occupancy grid
+  for(let gy=0;gy<GH;gy++) for(let gx=0;gx<GW;gx++){
+    const lo=logodds[idx(gx,gy)]; if(lo===0) continue;
+    const [sx,sy]=W2S(gx*CELL,gy*CELL);
+    if(lo>0.5){ ctx.fillStyle='#4c8dff'; }
+    else if(lo<-0.2){ const a=Math.min(0.9,-lo/2); ctx.fillStyle='rgba(230,237,243,'+(0.12+a*0.5)+')'; }
+    else continue;
+    ctx.fillRect(sx,sy,CELL*view.s+0.6,CELL*view.s+0.6);
+  }
+  // ground-truth walls (faint reference)
+  ctx.strokeStyle='rgba(255,92,114,0.18)'; ctx.lineWidth=1.5;
+  ctx.beginPath();
+  for(const s of WALLS){ const [a,b]=W2S(s.x1,s.y1),[c,d]=W2S(s.x2,s.y2); ctx.moveTo(a,b); ctx.lineTo(c,d);}
+  ctx.stroke();
+  // trajectory (estimated)
+  if(traj.length>1){
+    ctx.strokeStyle='rgba(139,152,169,0.7)'; ctx.lineWidth=1.5; ctx.beginPath();
+    for(let i=0;i<traj.length;i++){ const [x,y]=W2S(traj[i].x,traj[i].y); i?ctx.lineTo(x,y):ctx.moveTo(x,y);}
+    ctx.stroke();
+  }
+  // live LiDAR beams (in estimated frame)
+  const [ex,ey]=W2S(est.x,est.y);
+  ctx.strokeStyle='rgba(57,211,187,0.13)'; ctx.lineWidth=1; ctx.beginPath();
+  for(const b of lastSc){ if(!b.hit) continue;
+    const a=est.th+b.a; const [px,py]=W2S(est.x+Math.cos(a)*b.d, est.y+Math.sin(a)*b.d);
+    ctx.moveTo(ex,ey); ctx.lineTo(px,py);
+  }
+  ctx.stroke();
+  // ground-truth robot
+  const [tx,ty]=W2S(truth.x,truth.y);
+  ctx.fillStyle='#ff5c72'; ctx.beginPath(); ctx.arc(tx,ty,4,0,7); ctx.fill();
+  // estimated robot + heading + camera cone
+  ctx.fillStyle='#39d3bb'; ctx.beginPath(); ctx.arc(ex,ey,6,0,7); ctx.fill();
+  ctx.strokeStyle='#39d3bb'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(ex,ey);
+  ctx.lineTo(ex+Math.cos(est.th)*18, ey+Math.sin(est.th)*18); ctx.stroke();
+  ctx.fillStyle='rgba(57,211,187,0.08)'; ctx.beginPath(); ctx.moveTo(ex,ey);
+  ctx.arc(ex,ey,60,est.th-0.5,est.th+0.5); ctx.closePath(); ctx.fill();
+}
+
+// ---------- Camera feed (raycast strip) ----------
+function renderCam(){
+  const w=camCv.width,h=camCv.height;
+  camCtx.fillStyle='#0e141d'; camCtx.fillRect(0,0,w,h);
+  const cols=80, fov=1.0;
+  for(let i=0;i<cols;i++){
+    const a=truth.th - fov/2 + (i/cols)*fov;
+    const d=castRay(truth.x,truth.y,a,params.range);
+    const hit=d<params.range;
+    const wall = hit? Math.max(4, h*(1 - d/params.range)) : 0;
+    const shade= hit? Math.max(20, 180*(1-d/params.range)) : 0;
+    camCtx.fillStyle= hit? `rgb(${shade*0.35|0},${shade*0.6|0},${shade|0})` : '#0e141d';
+    camCtx.fillRect(i*(w/cols), (h-wall)/2, w/cols+1, wall);
+  }
+  camCtx.fillStyle='rgba(57,211,187,0.15)'; camCtx.fillRect(0,h/2-1,w,2);
+}
+
+// ---------- Telemetry ----------
+let frames=0, fps=0, lastFpsT=performance.now();
+function updateStats(){
+  document.getElementById('pose').textContent=`${est.x|0}, ${est.y|0} @ ${(est.th*180/Math.PI%360|0)}°`;
+  const err=Math.hypot(truth.x-est.x, truth.y-est.y);
+  const el=document.getElementById('err'); el.textContent=err.toFixed(1)+' px';
+  el.style.color = err<10? '#39d3bb' : err<30? '#e6c84c' : '#ff5c72';
+  let mapped=0, explored=0;
+  for(let i=0;i<logodds.length;i++){ if(logodds[i]>0.5)mapped++; if(logodds[i]!==0)explored++; }
+  document.getElementById('cells').textContent=mapped.toLocaleString();
+  document.getElementById('explored').textContent=(100*explored/logodds.length).toFixed(1)+'%';
+  document.getElementById('fps').textContent=fps;
+}
+
+// ---------- Main loop ----------
+let last=performance.now();
+function loop(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now;
+  if(!paused){
+    step(dt);
+    lastSc=scan();
+    scanMatch(lastSc);
+    integrate(lastSc);
+    traj.push({x:est.x,y:est.y}); if(traj.length>1200) traj.shift();
+  }
+  render(); renderCam();
+  frames++; if(now-lastFpsT>500){ fps=Math.round(frames*1000/(now-lastFpsT)); frames=0; lastFpsT=now; updateStats(); }
+  requestAnimationFrame(loop);
+}
+
+// ---------- UI wiring ----------
+function bindSlider(id,key,fmt){
+  const el=document.getElementById(id), v=document.getElementById(id+'V');
+  el.addEventListener('input',()=>{ params[key]=+el.value; v.textContent=fmt(el.value); });
+}
+bindSlider('beams','beams',x=>x);
+bindSlider('range','range',x=>x);
+bindSlider('rnoise','rnoise',x=>(+x).toFixed(1));
+bindSlider('drift','drift',x=>(+x).toFixed(3));
+bindSlider('correct','correct',x=>(+x).toFixed(2));
+
+document.getElementById('autoBtn').addEventListener('click',e=>{
+  auto=!auto; e.target.textContent=auto?'Auto-explore':'Manual'; e.target.classList.toggle('primary',auto);
+});
+document.getElementById('pauseBtn').addEventListener('click',e=>{
+  paused=!paused; e.target.textContent=paused?'Resume':'Pause';
+});
+document.getElementById('resetBtn').addEventListener('click',()=>{
+  logodds=new Float32Array(GW*GH); traj=[];
+  est.x=truth.x; est.y=truth.y; est.th=truth.th;
+});
+window.addEventListener('keydown',e=>{ keys[e.key.toLowerCase()]=true;
+  if(['arrowup','arrowdown','arrowleft','arrowright'].includes(e.key.toLowerCase())) e.preventDefault();
+});
+window.addEventListener('keyup',e=>{ keys[e.key.toLowerCase()]=false; });
+
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
